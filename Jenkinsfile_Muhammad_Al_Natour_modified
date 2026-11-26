@@ -1,0 +1,95 @@
+// Part 4: extended pipeline with Coverage, Security Scan and a real Deploy stage.
+pipeline {
+    agent any
+    environment {
+        VIRTUAL_ENV = 'venv'
+        DEPLOY_ROOT = "${env.JENKINS_HOME}/deployments/python-app"
+    }
+    stages {
+        stage('Setup') {
+            steps {
+                script {
+                    if (!fileExists("${env.WORKSPACE}/${VIRTUAL_ENV}")) {
+                        sh "python -m venv ${VIRTUAL_ENV}"
+                    }
+                    sh ". ${VIRTUAL_ENV}/bin/activate && pip install -r requirements.txt"
+                }
+            }
+        }
+        stage('Lint') {
+            steps {
+                script {
+                    sh ". ${VIRTUAL_ENV}/bin/activate && flake8 app.py"
+                }
+            }
+        }
+        stage('Test') {
+            steps {
+                script {
+                    sh ". ${VIRTUAL_ENV}/bin/activate && pytest -v --junitxml=test-results.xml"
+                }
+            }
+            post {
+                always {
+                    junit 'test-results.xml'
+                }
+            }
+        }
+        stage('Coverage') {
+            steps {
+                script {
+                    sh """
+                        . ${VIRTUAL_ENV}/bin/activate
+                        coverage run --source=. --omit='${VIRTUAL_ENV}/*' -m pytest
+                        coverage report -m --fail-under=80
+                        coverage xml -o coverage.xml
+                        coverage html -d htmlcov
+                    """
+                }
+            }
+            post {
+                always {
+                    archiveArtifacts artifacts: 'coverage.xml, htmlcov/**', allowEmptyArchive: true
+                }
+            }
+        }
+        stage('Security Scan') {
+            steps {
+                script {
+                    sh """
+                        . ${VIRTUAL_ENV}/bin/activate
+                        bandit -r . -x ./${VIRTUAL_ENV},./tests -f json -o bandit-report.json || true
+                        bandit -r . -x ./${VIRTUAL_ENV},./tests -f txt -o bandit-report.txt || true
+                        cat bandit-report.txt
+                        # Fail the build on any medium or high severity issue
+                        bandit -r . -x ./${VIRTUAL_ENV},./tests -ll
+                    """
+                }
+            }
+            post {
+                always {
+                    archiveArtifacts artifacts: 'bandit-report.*', allowEmptyArchive: true
+                }
+            }
+        }
+        stage('Deploy') {
+            steps {
+                script {
+                    echo "Deploying application..."
+                    sh ". ${VIRTUAL_ENV}/bin/activate && sh deploy.sh"
+                }
+            }
+        }
+    }
+    post {
+        success {
+            echo "Pipeline finished successfully: lint, tests, coverage, security scan and deploy all passed."
+        }
+        failure {
+            echo "Pipeline failed - check the stage logs above."
+        }
+        always {
+            cleanWs()
+        }
+    }
+}
